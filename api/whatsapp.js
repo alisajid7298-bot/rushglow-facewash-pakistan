@@ -1,3 +1,14 @@
+async function replyReport(db,days,details=false){
+ const rows=(await db.query(`WITH start_at AS (SELECT (date_trunc('day',NOW() AT TIME ZONE 'Asia/Karachi')-($1::int-1)*interval '1 day') AT TIME ZONE 'Asia/Karachi' AS t),
+ inbound AS (SELECT DISTINCT ON(phone) phone,id,body,created_at FROM wa_messages,start_at WHERE direction='inbound' AND created_at>=t AND COALESCE(payload->>'type','') NOT IN ('reaction','unsupported','unknown') ORDER BY phone,id DESC)
+ SELECT i.phone,COALESCE(c.name,'') AS name,i.body,i.created_at,
+ EXISTS(SELECT 1 FROM wa_messages m,start_at WHERE m.phone=i.phone AND m.created_at>=t AND m.direction='bot' AND m.status IN ('sent','delivered','read')) AS bot,
+ EXISTS(SELECT 1 FROM wa_messages m,start_at WHERE m.phone=i.phone AND m.created_at>=t AND m.direction IN ('human','app_owner') AND m.status IN ('sent','delivered','read','received')) AS manual,
+ NOT EXISTS(SELECT 1 FROM wa_messages m WHERE m.phone=i.phone AND m.id>i.id AND ((m.direction='bot' AND m.status IN ('sent','delivered','read')) OR (m.direction IN ('human','app_owner') AND m.status IN ('sent','delivered','read','received')))) AS waiting
+ FROM inbound i LEFT JOIN wa_chats c ON c.phone=i.phone ORDER BY i.created_at DESC`,[days])).rows;
+ const counts={total:rows.length,bot_only:0,manual_only:0,both:0,neither:0,waiting:0};for(const r of rows){counts[r.bot?(r.manual?'both':'bot_only'):(r.manual?'manual_only':'neither')]++;if(r.waiting)counts.waiting++;}
+ return {days,...counts,...(details?{customers:rows.slice(0,500),truncated:rows.length>500}:{})};
+}
 'use strict';
 const {Pool}=require('@neondatabase/serverless');
 const service=require('../lib/whatsapp-service');
@@ -92,6 +103,7 @@ module.exports=async(req,res)=>{
   if(req.method==='GET'&&q.action==='representative_requests')return res.json((await pool.query('SELECT phone,name,representative_requested_at FROM wa_chats WHERE representative_requested_at IS NOT NULL ORDER BY representative_requested_at DESC LIMIT 100')).rows);
   if(req.method==='GET'&&q.action==='chats')return res.json((await pool.query(`SELECT c.phone,c.name,c.paused,c.last_inbound,c.updated_at,c.representative_requested_at,(SELECT body FROM wa_messages m WHERE m.phone=c.phone ORDER BY id DESC LIMIT 1) AS last_message FROM wa_chats c ORDER BY c.representative_requested_at DESC NULLS LAST,c.updated_at DESC LIMIT 100`)).rows);
   if(req.method==='GET'&&q.action==='representative_reminder')return res.json(await require('../lib/whatsapp-reminder-queue').representativeSetting(pool));
+  if(req.method==='GET'&&q.action==='reply_report'){const days=Number(q.days||1);if(![1,7,30].includes(days))return res.status(400).json({error:'Invalid period'});return res.json(await replyReport(pool,days,true));}
   if(req.method==='GET'&&q.action==='system_orders'){
    const offset=Number(q.offset||0);if(!Number.isSafeInteger(offset)||offset<0)return res.status(400).json({error:'Invalid page'});
    return res.json((await pool.query("SELECT id,customer_name,product_name,price,COALESCE(status,'Pending') AS status FROM orders WHERE COALESCE(status,'Pending') IN ('Pending','Paid','Packed','Shipped','Out for Delivery') ORDER BY id DESC LIMIT 51 OFFSET $1",[offset])).rows);
@@ -117,7 +129,7 @@ module.exports=async(req,res)=>{
    const contacts=(await pool.query("SELECT count(DISTINCT phone)::int AS contacts FROM wa_messages WHERE direction='inbound' AND created_at>=date_trunc('day',NOW() AT TIME ZONE 'Asia/Karachi') AT TIME ZONE 'Asia/Karachi'")).rows[0];
    const stock=(await pool.query('SELECT name,stock FROM products WHERE stock<=5 ORDER BY stock LIMIT 30')).rows;
    const errors=(await pool.query("SELECT count(*)::int AS errors FROM wa_messages WHERE error IS NOT NULL AND created_at>NOW()-interval '24 hours'")).rows[0];
-   const facts={report,contacts,stock,errors};
+   const replies=await replyReport(pool,1);const facts={report,contacts,stock,errors,replies};
    let reply='آج کے آرڈرز: '+report.orders+'، مکمل: '+report.completed+'، مکمل آرڈرز کی مالیت: Rs '+report.completed_value+'، رابطے: '+contacts.contacts+'، گزشتہ 24 گھنٹوں کی پیغام خرابیوں کی تعداد: '+errors.errors+'۔ کم اسٹاک: '+(stock.map(x=>x.name+': '+x.stock).join('، ')||'کوئی نہیں');
    if(/^(?:update request|update|اپ ڈیٹ درخواست)\s*[:：]/i.test(question)){reply='آپ کی اپ ڈیٹ درخواست اس چیٹ میں محفوظ کر دی گئی ہے۔ ابھی کوئی کوڈ تبدیل نہیں کیا گیا۔';}
    else if(!/^(?:report|daily report|stock|errors|رپورٹ|اسٹاک)$/i.test(question)){
