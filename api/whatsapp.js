@@ -91,6 +91,7 @@ module.exports=async(req,res)=>{
   }
   if(req.method==='GET'&&q.action==='representative_requests')return res.json((await pool.query('SELECT phone,name,representative_requested_at FROM wa_chats WHERE representative_requested_at IS NOT NULL ORDER BY representative_requested_at DESC LIMIT 100')).rows);
   if(req.method==='GET'&&q.action==='chats')return res.json((await pool.query(`SELECT c.phone,c.name,c.paused,c.last_inbound,c.updated_at,c.representative_requested_at,(SELECT body FROM wa_messages m WHERE m.phone=c.phone ORDER BY id DESC LIMIT 1) AS last_message FROM wa_chats c ORDER BY c.representative_requested_at DESC NULLS LAST,c.updated_at DESC LIMIT 100`)).rows);
+  if(req.method==='GET'&&q.action==='representative_reminder')return res.json(await require('../lib/whatsapp-reminder-queue').representativeSetting(pool));
   if(req.method==='GET'&&q.action==='system_orders'){
    const offset=Number(q.offset||0);if(!Number.isSafeInteger(offset)||offset<0)return res.status(400).json({error:'Invalid page'});
    return res.json((await pool.query("SELECT id,customer_name,product_name,price,COALESCE(status,'Pending') AS status FROM orders WHERE COALESCE(status,'Pending') IN ('Pending','Paid','Packed','Shipped','Out for Delivery') ORDER BY id DESC LIMIT 51 OFFSET $1",[offset])).rows);
@@ -153,6 +154,7 @@ module.exports=async(req,res)=>{
    if(!process.env.WA_ACCESS_TOKEN||!process.env.WA_PHONE_NUMBER_ID)return res.status(409).json({error:'API credentials missing'});
    const data=await service.graph(process.env.WA_PHONE_NUMBER_ID+'?fields=display_phone_number,verified_name');return res.json({ok:true,display_phone_number:data.display_phone_number,verified_name:data.verified_name});
   }
+  if(q.action==='representative_reminder'){if(typeof body.enabled!=='boolean')return res.status(400).json({error:'Invalid setting'});try{return res.json(await require('../lib/whatsapp-reminder-queue').representativeSetting(pool,body.enabled));}catch(e){if(e.status)return res.status(e.status).json({error:e.message});throw e;}}
   if(q.action==='system_order_stage'){
    const id=String(body.id||''),stage=String(body.status||'');
    if(!/^[1-9][0-9]{0,17}$/.test(id)||!['Packed','Shipped','Out for Delivery'].includes(stage))return res.status(400).json({error:'Invalid order or stage'});
