@@ -25,11 +25,16 @@ async function sendUpdateDigest(req,res){
  return res.status(ok?200:502).json({ok,results,message:ok?'دونوں ایڈمنز کے لیے ای میل بھیجنے کی درخواست قبول ہو گئی۔ ان باکس یا اسپیم چیک کریں۔': 'One or more emails could not be sent. Retry to resend failed requests; accepted requests are deduplicated for 24 hours.'});
 }
 
+async function pushUpdate(req,res){
+ let pool;try{pool=new Pool({connectionString:process.env.POSTGRES_URL||process.env.DATABASE_URL||process.env.POSTGRES_URL_NON_POOLING});const result=await require('../lib/admin-push').notifyUpdate(pool,latestUpdates());return res.status(result.failed?502:200).json(result);}catch(e){return res.status(500).json({error:'Update notification unavailable'});}finally{if(pool)await pool.end().catch(()=>{});}
+}
 module.exports=async(req,res)=>{
  if(req.method==='POST'&&(req.headers['ce-type']||String(req.headers['content-type']||'').includes('cloudevents')))return await require('../lib/whatsapp-reminder-queue').handler(req,res);
  res.setHeader('Cache-Control','no-store');
  if(!['GET','POST'].includes(req.method))return res.status(405).json({error:'Method not allowed'});
+ if(req.method==='GET'&&req.query?.update_push==='1'){if(!process.env.CRON_SECRET||req.headers.authorization!=='Bearer '+process.env.CRON_SECRET)return res.status(401).json({error:'Unauthorized'});return pushUpdate(req,res);}
  if(!isAdmin(req))return res.status(401).json({error:'Admin login required'});
+ if(req.method==='POST'&&req.body?.action==='send-update-push'){if(!['https://rushglow.org','https://www.rushglow.org'].includes(req.headers.origin))return res.status(403).json({error:'Invalid origin'});return pushUpdate(req,res);}
  if(req.method==='POST'&&String(req.body?.action||'').startsWith('push-')){
   if(!['https://rushglow.org','https://www.rushglow.org'].includes(req.headers.origin))return res.status(403).json({error:'Invalid request origin'});
   let pushPool;try{pushPool=new Pool({connectionString:process.env.POSTGRES_URL||process.env.DATABASE_URL||process.env.POSTGRES_URL_NON_POOLING});return await require('../lib/admin-push').handle(pushPool,req,res);}catch(e){console.error('Push setup failed',e.code||e.name);return res.status(500).json({error:'Push notifications unavailable'});}finally{if(pushPool)await pushPool.end().catch(()=>{});}
