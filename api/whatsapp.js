@@ -55,6 +55,12 @@ module.exports=async(req,res)=>{
   }
   // Media is read-only: avoid schema ALTER locks and await its response before pool cleanup.
   if(req.method==='GET'&&q.action==='media')return await require('../lib/whatsapp-media').serve(pool,req,res);
+  if(req.method==='GET'&&q.action==='system_updates'){
+   const updates=latestUpdates();
+   await pool.query('CREATE TABLE IF NOT EXISTS admin_system_updates(version text PRIMARY KEY,summary text NOT NULL,created_at timestamptz NOT NULL)');
+   for(const item of updates.recent_updates||[]){if(!item.summary||!Number.isFinite(Date.parse(item.date)))continue;const version=crypto.createHash('sha256').update(item.summary).digest('hex');await pool.query('INSERT INTO admin_system_updates VALUES($1,$2,$3) ON CONFLICT DO NOTHING',[version,item.summary,item.date]);}
+   return res.json((await pool.query('SELECT version AS id,summary,created_at FROM admin_system_updates ORDER BY created_at DESC LIMIT 200')).rows.reverse());
+  }
   await service.schema(pool);
   if(webhook){
    for(const entry of body.entry||[])for(const change of entry.changes||[]){
