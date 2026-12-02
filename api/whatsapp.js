@@ -153,6 +153,18 @@ module.exports=async(req,res)=>{
    if(!process.env.WA_ACCESS_TOKEN||!process.env.WA_PHONE_NUMBER_ID)return res.status(409).json({error:'API credentials missing'});
    const data=await service.graph(process.env.WA_PHONE_NUMBER_ID+'?fields=display_phone_number,verified_name');return res.json({ok:true,display_phone_number:data.display_phone_number,verified_name:data.verified_name});
   }
+  if(q.action==='system_order_stage'){
+   const id=String(body.id||''),stage=String(body.status||'');
+   if(!/^[1-9][0-9]{0,17}$/.test(id)||!['Packed','Shipped','Out for Delivery'].includes(stage))return res.status(400).json({error:'Invalid order or stage'});
+   const allowed={Packed:['Pending','Paid'],Shipped:['Packed'], 'Out for Delivery':['Shipped']}[stage];
+   if(stage==='Packed'){
+    const linked=(await pool.query("SELECT o.id FROM orders o JOIN wa_messages m ON m.meta_id=o.wa_message_id AND m.direction='inbound' WHERE o.id=$1",[id])).rows[0];
+    if(linked){try{return res.json(await require('../lib/whatsapp-order-updates').markPacked(pool,id));}catch(e){if(e.status)return res.status(e.status).json({error:e.message});throw e;}}
+   }
+   const updated=(await pool.query("UPDATE orders SET status=$2 WHERE id=$1 AND COALESCE(status,'Pending')=ANY($3::text[]) RETURNING id,status",[id,stage,allowed])).rows[0];
+   if(!updated)return res.status(409).json({error:'Order status changed or stage is not allowed. Refresh orders.'});
+   return res.json({id,order_status:stage,notification_status:'not_sent',notification_error:'Status saved. No WhatsApp message sent for this stage.'});
+  }
   if(q.action==='complete_order'){
    try{return res.json(await require('../lib/whatsapp-complete').markComplete(pool,body.id));}
    catch(error){if(error.status)return res.status(error.status).json({error:error.message});throw error;}
