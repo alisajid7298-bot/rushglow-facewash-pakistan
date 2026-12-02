@@ -117,6 +117,7 @@ module.exports=async(req,res)=>{
   }
   if(req.method==='GET'&&q.action==='representative_requests')return res.json((await pool.query('SELECT phone,name,representative_requested_at FROM wa_chats WHERE representative_requested_at IS NOT NULL ORDER BY representative_requested_at DESC LIMIT 100')).rows);
   if(req.method==='GET'&&q.action==='chats')return res.json((await pool.query(`SELECT c.phone,c.name,c.paused,c.last_inbound,c.updated_at,c.representative_requested_at,(SELECT body FROM wa_messages m WHERE m.phone=c.phone ORDER BY id DESC LIMIT 1) AS last_message FROM wa_chats c ORDER BY c.representative_requested_at DESC NULLS LAST,c.updated_at DESC LIMIT 100`)).rows);
+  if(req.method==='GET'&&q.action==='instant_order')return res.json(await require('../lib/admin-push').instantSetting(pool));
   if(req.method==='GET'&&q.action==='representative_reminder')return res.json({...await require('../lib/whatsapp-reminder-queue').representativeSetting(pool),templateConfigured:await require('../lib/admin-push').repReady(pool)});
   if(req.method==='GET'&&q.action==='reply_report'){const days=Number(q.days||1);if(![1,7,30].includes(days))return res.status(400).json({error:'Invalid period'});return res.json(await replyReport(pool,days,true));}
   if(req.method==='GET'&&q.action==='knowledge'){await pool.query('CREATE TABLE IF NOT EXISTS wa_knowledge(question text PRIMARY KEY,answer text NOT NULL)');return res.json((await pool.query('SELECT question,answer FROM wa_knowledge ORDER BY question LIMIT 100')).rows);}
@@ -185,6 +186,7 @@ module.exports=async(req,res)=>{
    if(/chat.*(?:sawal|question|poche|pooch)|(?:sawal|question).*(?:kes|kis|who|customer)|chat audit|smart audit|personal reply|manual reply|mere.*(?:chat|reply)|(?:chat|customer).*(?:check|reply karna)|(?:reply|jawab).*(?:baqi|bake|zaroorat)/i.test(question)&&!/soora|kitn[aeio]|count|how many/i.test(question))reply=await chatAudit(pool,question);
    await pool.query("INSERT INTO admin_assistant_messages(body,role) VALUES($1,'admin'),($2,'assistant')",[question,reply]);return res.json({ok:true,reply});
   }
+  if(q.action==='instant_order'){if(typeof body.enabled!=='boolean')return res.status(400).json({error:'Invalid setting'});try{return res.json(await require('../lib/admin-push').instantSetting(pool,body.enabled));}catch(e){if(e.status)return res.status(e.status).json({error:e.message});throw e;}}
   if(q.action==='rep_invite')return res.json(await require('../lib/admin-push').repInvite(pool));
   if(q.action==='admin_push'){
    if(body?.action==='email-latest-updates')return await sendUpdateDigest({headers:req.headers,body},res);
