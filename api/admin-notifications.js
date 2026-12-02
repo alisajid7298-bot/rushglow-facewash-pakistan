@@ -16,13 +16,13 @@ async function sendUpdateDigest(req,res){
  const recipients=['ali.sajid7298@gmail.com','rushglow35@gmail.com'];
  const updates=latestUpdates();if(!updates.deployed_at)return res.status(503).json({error:'Deployment update metadata is not available yet. Please refresh after deployment.'});
  const date=new Intl.DateTimeFormat('en-GB',{timeZone:'Asia/Karachi',day:'numeric',month:'long',year:'numeric'}).format(new Date(updates.deployed_at));
- const text=['RushGlow website updates — '+date,'','Latest deployed update:',updates.summary,'','Recent updates:',...updates.recent_updates.map(x=>'- '+x.summary),'','Deployment time (PKT): '+new Date(updates.deployed_at).toLocaleString('en-GB',{timeZone:'Asia/Karachi'}),'','Website: https://rushglow.org','Control panel: https://rushglow.org/admin.html','Website Chat Inbox: https://rushglow.org/web-chat-inbox.html','','WhatsApp number activation and Meta approval are separate from website deployments.'].join('\n');
+ const text=['رش گلو کی تازہ ترین اپ ڈیٹس — '+date,'','تازہ ترین لائیو تبدیلی:',updates.summary,'','حالیہ اپ ڈیٹس:',...updates.recent_updates.map(x=>'- '+x.summary),'','اپ ڈیٹ کا وقت (پاکستان): '+new Date(updates.deployed_at).toLocaleString('en-GB',{timeZone:'Asia/Karachi'}),'','Website: https://rushglow.org','Control panel: https://rushglow.org/admin.html','Website Chat Inbox: https://rushglow.org/web-chat-inbox.html','','واٹس ایپ نمبر کی ایکٹیویشن اور میٹا کی منظوری ویب سائٹ کی اپ ڈیٹس سے الگ ہیں۔'].join('\n');
  const results=await Promise.all(recipients.map(async email=>{try{
- const r=await fetch('https://api.resend.com/emails',{method:'POST',signal:AbortSignal.timeout(10000),headers:{Authorization:'Bearer '+process.env.RESEND_API_KEY,'Content-Type':'application/json','Idempotency-Key':'rushglow-updates-'+crypto.createHash('sha256').update(JSON.stringify(updates)).digest('hex').slice(0,32)+'-'+email},body:JSON.stringify({from:process.env.ADMIN_EMAIL_FROM||'RushGlow <verification@rushglow.org>',to:[email],subject:'RushGlow — Website Updates — '+date,text})});
+ const r=await fetch('https://api.resend.com/emails',{method:'POST',signal:AbortSignal.timeout(10000),headers:{Authorization:'Bearer '+process.env.RESEND_API_KEY,'Content-Type':'application/json','Idempotency-Key':'rushglow-updates-'+crypto.createHash('sha256').update(JSON.stringify(updates)).digest('hex').slice(0,32)+'-'+email},body:JSON.stringify({from:process.env.ADMIN_EMAIL_FROM||'RushGlow <verification@rushglow.org>',to:[email],subject:'رش گلو — تازہ ترین اپ ڈیٹس — '+date,text})});
  const data=await r.json().catch(()=>({}));return {email,accepted:r.ok,id:r.ok?data.id:undefined};
  }catch{return {email,accepted:false}}}));
  const ok=results.every(r=>r.accepted);
- return res.status(ok?200:502).json({ok,results,message:ok?'Email service accepted the update email for both addresses. Please check inbox/spam.': 'One or more emails could not be sent. Retry to resend failed requests; accepted requests are deduplicated for 24 hours.'});
+ return res.status(ok?200:502).json({ok,results,message:ok?'دونوں ایڈمنز کے لیے ای میل بھیجنے کی درخواست قبول ہو گئی۔ ان باکس یا اسپیم چیک کریں۔': 'One or more emails could not be sent. Retry to resend failed requests; accepted requests are deduplicated for 24 hours.'});
 }
 
 module.exports=async(req,res)=>{

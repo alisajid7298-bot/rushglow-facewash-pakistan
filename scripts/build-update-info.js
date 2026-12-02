@@ -8,11 +8,12 @@ const message=String(process.env.VERCEL_GIT_COMMIT_MESSAGE||history[0]?.summary|
 const deployedAt=new Date().toISOString();
 const baseline=JSON.parse(fs.readFileSync(path.join(root,'lib/update-history.json'),'utf8'));
 const seen=new Set();const recent=[{date:deployedAt,summary:message},...history,...baseline].filter(x=>{if(!x.summary||seen.has(x.summary))return false;seen.add(x.summary);return true}).slice(0,12);
-const metadata={deployed_at:deployedAt,commit:process.env.VERCEL_GIT_COMMIT_SHA||'',summary:message,recent_updates:recent};
+const urdu=s=>{const rules=[[/Restore Smart AI question routing/i,'اسمارٹ اے آئی کو سوالات بھیجنے کا مسئلہ درست کیا؛ غیر ضروری نمائندہ منتقلی کم کی اور اے آئی کی ناکامی ریکارڈ کرنے کا انتظام کیا۔'],[/Use approved services guidance response/i,'سروسز کے سوال کا منظور شدہ جواب شامل کیا، جس میں قیمتوں کے بجائے جلد کی ضروریات پوچھی جاتی ہیں۔'],[/Answer services and products FAQ/i,'سروسز اور مصنوعات کے سوال کا خودکار جواب شامل کیا۔'],[/Urdu update digest|اردو اپ ڈیٹ رپورٹ/i,'کنٹرول پینل اور ای میل میں تازہ ترین اپ ڈیٹس کی اردو رپورٹ شامل کی۔']];return rules.find(([p])=>p.test(s))?.[1]||s;};
+const metadata={deployed_at:deployedAt,commit:process.env.VERCEL_GIT_COMMIT_SHA||'',summary:urdu(message),recent_updates:recent.map(x=>({...x,summary:urdu(x.summary)}))};
 fs.writeFileSync(path.join(root,'lib/deployment-updates.json'),JSON.stringify(metadata,null,2)+'\n');
 const date=new Intl.DateTimeFormat('en-GB',{timeZone:'Asia/Karachi',day:'numeric',month:'long',year:'numeric'}).format(new Date(deployedAt));
 let html=fs.readFileSync(path.join(root,'admin.html'),'utf8');
-html=html.replace(/(<summary id="emailUpdatesHeading"[^>]*>)[\s\S]*?(<\/summary>)/,(_,a,b)=>a+'Email Latest Updates — '+escape(date)+b);
-html=html.replace(/(<p id="emailUpdatesDescription">)[\s\S]*?(<\/p>)/,(_,a,b)=>a+'Latest deployed update: '+escape(message)+b);
+html=html.replace(/(<summary id="emailUpdatesHeading"[^>]*>)[\s\S]*?(<\/summary>)/,(_,a,b)=>a+'تازہ ترین اپ ڈیٹس — '+escape(date)+b);
+html=html.replace(/(<p id="emailUpdatesDescription">)[\s\S]*?(<\/p>)/,(_,a,b)=>a+'تازہ ترین لائیو تبدیلی: '+escape(metadata.summary)+b);
 fs.writeFileSync(path.join(root,'admin.html'),html);
 console.log('Generated deployment update summary for '+date);
