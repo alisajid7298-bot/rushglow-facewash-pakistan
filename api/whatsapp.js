@@ -2,6 +2,24 @@
 const {Pool}=require('@neondatabase/serverless');
 const service=require('../lib/whatsapp-service');
 const bot=require('../lib/whatsapp-bot');
+const crypto=require('crypto');
+function latestUpdates(){return require('../lib/deployment-updates.json')}
+async function sendUpdateDigest(req,res){
+ if(!['https://rushglow.org','https://www.rushglow.org'].includes(req.headers.origin))return res.status(403).json({error:'Invalid request origin'});
+ if(req.body?.action!=='email-latest-updates')return res.status(400).json({error:'Unknown action'});
+ if(!process.env.RESEND_API_KEY)return res.status(503).json({error:'Email service is not configured'});
+ const recipients=['ali.sajid7298@gmail.com','rushglow35@gmail.com'];
+ const updates=latestUpdates();if(!updates.deployed_at)return res.status(503).json({error:'Deployment update metadata is not available yet. Please refresh after deployment.'});
+ const date=new Intl.DateTimeFormat('en-GB',{timeZone:'Asia/Karachi',day:'numeric',month:'long',year:'numeric'}).format(new Date(updates.deployed_at));
+ const text=['رش گلو کی تازہ ترین اپ ڈیٹس — '+date,'','تازہ ترین لائیو تبدیلی:',updates.summary,'','حالیہ اپ ڈیٹس:',...updates.recent_updates.map(x=>'- '+x.summary),'','اپ ڈیٹ کا وقت (پاکستان): '+new Date(updates.deployed_at).toLocaleString('en-GB',{timeZone:'Asia/Karachi'}),'','Website: https://rushglow.org','Control panel: https://rushglow.org/admin.html','Website Chat Inbox: https://rushglow.org/web-chat-inbox.html','','واٹس ایپ نمبر کی ایکٹیویشن اور میٹا کی منظوری ویب سائٹ کی اپ ڈیٹس سے الگ ہیں۔'].join('\n');
+ const results=await Promise.all(recipients.map(async email=>{try{
+ const r=await fetch('https://api.resend.com/emails',{method:'POST',signal:AbortSignal.timeout(10000),headers:{Authorization:'Bearer '+process.env.RESEND_API_KEY,'Content-Type':'application/json','Idempotency-Key':'rushglow-updates-'+crypto.createHash('sha256').update(JSON.stringify(updates)).digest('hex').slice(0,32)+'-'+email},body:JSON.stringify({from:process.env.ADMIN_EMAIL_FROM||'RushGlow <verification@rushglow.org>',to:[email],subject:'رش گلو — تازہ ترین اپ ڈیٹس — '+date,text})});
+ const data=await r.json().catch(()=>({}));return {email,accepted:r.ok,id:r.ok?data.id:undefined};
+ }catch{return {email,accepted:false}}}));
+ const ok=results.every(r=>r.accepted);
+ return res.status(ok?200:502).json({ok,results,message:ok?'دونوں ایڈمنز کے لیے ای میل بھیجنے کی درخواست قبول ہو گئی۔ ان باکس یا اسپیم چیک کریں۔': 'One or more emails could not be sent. Retry to resend failed requests; accepted requests are deduplicated for 24 hours.'});
+}
+
 module.exports=async(req,res)=>{
  if(req.query?.review==='1')return require('../lib/whatsapp-review-handler')(req,res);
  res.setHeader('Cache-Control','no-store');let pool;
@@ -79,6 +97,7 @@ module.exports=async(req,res)=>{
   const chunks=[];let size=0;for await(const chunk of req){size+=chunk.length;if(size>limit)return res.status(413).json({error:'Request too large'});chunks.push(Buffer.from(chunk));}
   try{body=JSON.parse(Buffer.concat(chunks).toString('utf8'));}catch{return res.status(400).end();}
   if(q.action==='admin_push'){
+   if(body?.action==='email-latest-updates')return await sendUpdateDigest({headers:req.headers,body},res);
    if(body?.action==='send-update-push'){const result=await require('../lib/admin-push').notifyUpdate(pool,require('../lib/deployment-updates.json'));return res.status(result.failed?502:200).json(result);}
    if(!['push-key','push-on','push-off','push-status','push-test'].includes(body?.action))return res.status(400).json({error:'Invalid notification action'});
    return await require('../lib/admin-push').handle(pool,{body},res);
