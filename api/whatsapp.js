@@ -54,6 +54,7 @@ module.exports=async(req,res)=>{
    if(q['hub.mode']==='subscribe'&&process.env.WA_VERIFY_TOKEN&&service.equal(String(q['hub.verify_token']||''),process.env.WA_VERIFY_TOKEN))return res.status(200).send(String(q['hub.challenge']||''));
    return res.status(403).send('Verification denied');
   }
+  if(q.action==='rep_register'&&req.method==='POST'){const chunks=[];let n=0;for await(const c of req){n+=c.length;if(n>16000)return res.status(413).end();chunks.push(Buffer.from(c));}let input;try{input=JSON.parse(Buffer.concat(chunks).toString());}catch{return res.status(400).end();}pool=new Pool({connectionString:process.env.POSTGRES_URL||process.env.DATABASE_URL||process.env.POSTGRES_URL_NON_POOLING});try{return res.json(await require('../lib/admin-push').repRegister(pool,input));}catch(e){return res.status(e.status||500).json({error:e.status?e.message:'Registration failed'});}}
   const isAdmin=service.admin(req);
   const webhook=req.method==='POST'&&!q.action;
   let body;
@@ -116,7 +117,7 @@ module.exports=async(req,res)=>{
   }
   if(req.method==='GET'&&q.action==='representative_requests')return res.json((await pool.query('SELECT phone,name,representative_requested_at FROM wa_chats WHERE representative_requested_at IS NOT NULL ORDER BY representative_requested_at DESC LIMIT 100')).rows);
   if(req.method==='GET'&&q.action==='chats')return res.json((await pool.query(`SELECT c.phone,c.name,c.paused,c.last_inbound,c.updated_at,c.representative_requested_at,(SELECT body FROM wa_messages m WHERE m.phone=c.phone ORDER BY id DESC LIMIT 1) AS last_message FROM wa_chats c ORDER BY c.representative_requested_at DESC NULLS LAST,c.updated_at DESC LIMIT 100`)).rows);
-  if(req.method==='GET'&&q.action==='representative_reminder')return res.json({...await require('../lib/whatsapp-reminder-queue').representativeSetting(pool),templateConfigured:!!process.env.WA_REP_REMINDER_TEMPLATE});
+  if(req.method==='GET'&&q.action==='representative_reminder')return res.json({...await require('../lib/whatsapp-reminder-queue').representativeSetting(pool),templateConfigured:await require('../lib/admin-push').repReady(pool)});
   if(req.method==='GET'&&q.action==='reply_report'){const days=Number(q.days||1);if(![1,7,30].includes(days))return res.status(400).json({error:'Invalid period'});return res.json(await replyReport(pool,days,true));}
   if(req.method==='GET'&&q.action==='system_orders'){
    const offset=Number(q.offset||0);if(!Number.isSafeInteger(offset)||offset<0)return res.status(400).json({error:'Invalid page'});
@@ -163,6 +164,7 @@ module.exports=async(req,res)=>{
    if(/chat.*(?:sawal|question|poche|pooch)|(?:sawal|question).*(?:kes|kis|who|customer)|chat audit|smart audit|personal reply|manual reply|mere.*(?:chat|reply)|(?:chat|customer).*(?:check|reply karna)|(?:reply|jawab).*(?:baqi|bake|zaroorat)/i.test(question)&&!/soora|kitn[aeio]|count|how many/i.test(question))reply=await chatAudit(pool,question);
    await pool.query("INSERT INTO admin_assistant_messages(body,role) VALUES($1,'admin'),($2,'assistant')",[question,reply]);return res.json({ok:true,reply});
   }
+  if(q.action==='rep_invite')return res.json(await require('../lib/admin-push').repInvite(pool));
   if(q.action==='admin_push'){
    if(body?.action==='email-latest-updates')return await sendUpdateDigest({headers:req.headers,body},res);
    if(body?.action==='send-update-push'){const result=await require('../lib/admin-push').notifyUpdate(pool,require('../lib/deployment-updates.json'));return res.status(result.failed?502:200).json(result);}
