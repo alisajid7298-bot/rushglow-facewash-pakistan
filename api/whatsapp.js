@@ -91,6 +91,10 @@ module.exports=async(req,res)=>{
   }
   if(req.method==='GET'&&q.action==='representative_requests')return res.json((await pool.query('SELECT phone,name,representative_requested_at FROM wa_chats WHERE representative_requested_at IS NOT NULL ORDER BY representative_requested_at DESC LIMIT 100')).rows);
   if(req.method==='GET'&&q.action==='chats')return res.json((await pool.query(`SELECT c.phone,c.name,c.paused,c.last_inbound,c.updated_at,c.representative_requested_at,(SELECT body FROM wa_messages m WHERE m.phone=c.phone ORDER BY id DESC LIMIT 1) AS last_message FROM wa_chats c ORDER BY c.representative_requested_at DESC NULLS LAST,c.updated_at DESC LIMIT 100`)).rows);
+  if(req.method==='GET'&&q.action==='system_orders'){
+   const offset=Number(q.offset||0);if(!Number.isSafeInteger(offset)||offset<0)return res.status(400).json({error:'Invalid page'});
+   return res.json((await pool.query("SELECT id,customer_name,product_name,price,COALESCE(status,'Pending') AS status FROM orders WHERE COALESCE(status,'Pending') IN ('Pending','Paid','Packed','Shipped','Out for Delivery') ORDER BY id DESC LIMIT 51 OFFSET $1",[offset])).rows);
+  }
   if(req.method==='GET'&&q.action==='order_updates'){
    if(!/^\d{8,15}$/.test(String(q.phone||'')))return res.status(400).json({error:'Invalid customer phone'});
    return res.json(await require('../lib/whatsapp-order-updates').ordersForChat(pool,String(q.phone)));
@@ -108,7 +112,79 @@ module.exports=async(req,res)=>{
   if(q.action==='system_chat'){
    const question=String(body?.text||'').trim().slice(0,1500);if(!question)return res.status(400).json({error:'Enter a question'});
    await pool.query('CREATE TABLE IF NOT EXISTS admin_assistant_messages(id bigserial PRIMARY KEY,body text NOT NULL,role text NOT NULL,created_at timestamptz DEFAULT NOW())');
-   const report=(await pool.query("SELECT count(*)::int AS orders, count(*) FILTER(WHERE status='Delivery Complete')::int AS completed, COALESCE(sum(price) FILTER(WHERE status='Delivery Complete'),0) AS completed_value FROM orders WHERE (created_at AT TIME ZONE 'Asia/Karachi')::date=(NOW() AT TIME ZONE 'Asia/Karachi')::date")).rows[0];
+   const report=(await pool.query("SELECT count(*)::int AS orders, count(*) FILTER(WHERE status='Delivery Complete')::int AS completed, COALESCE(sum(CASE WHEN price ~ '^[0-9]+([.][0-9]+)?,0) AS completed_value FROM orders WHERE (created_at AT TIME ZONE 'Asia/Karachi')::date=(NOW() AT TIME ZONE 'Asia/Karachi')::date")).rows[0];
+   const contacts=(await pool.query("SELECT count(DISTINCT phone)::int AS contacts FROM wa_messages WHERE direction='inbound' AND created_at>=date_trunc('day',NOW() AT TIME ZONE 'Asia/Karachi') AT TIME ZONE 'Asia/Karachi'")).rows[0];
+   const stock=(await pool.query('SELECT name,stock FROM products WHERE stock<=5 ORDER BY stock LIMIT 30')).rows;
+   const errors=(await pool.query("SELECT count(*)::int AS errors FROM wa_messages WHERE error IS NOT NULL AND created_at>NOW()-interval '24 hours'")).rows[0];
+   const facts={report,contacts,stock,errors};
+   let reply='آج کے آرڈرز: '+report.orders+'، مکمل: '+report.completed+'، مکمل آرڈرز کی مالیت: Rs '+report.completed_value+'، رابطے: '+contacts.contacts+'، گزشتہ 24 گھنٹوں کی پیغام خرابیوں کی تعداد: '+errors.errors+'۔ کم اسٹاک: '+(stock.map(x=>x.name+': '+x.stock).join('، ')||'کوئی نہیں');
+   if(/^(?:update request|update|اپ ڈیٹ درخواست)\s*[:：]/i.test(question)){reply='آپ کی اپ ڈیٹ درخواست اس چیٹ میں محفوظ کر دی گئی ہے۔ ابھی کوئی کوڈ تبدیل نہیں کیا گیا۔';}
+   else if(!/^(?:report|daily report|stock|errors|رپورٹ|اسٹاک)$/i.test(question)&&process.env.GROQ_API_KEY&&!/\d(?:[\s-]*\d){5,}|password|otp|secret|api.key/i.test(question)){
+    try{const response=await fetch('https://api.groq.com/openai/v1/chat/completions',{method:'POST',redirect:'error',signal:AbortSignal.timeout(8000),headers:{Authorization:'Bearer '+process.env.GROQ_API_KEY,'Content-Type':'application/json'},body:JSON.stringify({model:'openai/gpt-oss-20b',messages:[{role:'system',content:'You are a read-only RushGlow admin assistant. Reply in user language. Use only these aggregate facts for business reports: '+JSON.stringify(facts)+'. Give marketing and sales ideas, not live trend claims. Never claim to execute changes, send messages, approve or modify orders. No tools or credentials. Explain update requests can be recorded using Update request: followed by text.'},{role:'user',content:question}],max_completion_tokens:600,reasoning_effort:'low'})});if(response.ok){const data=await response.json();reply=String(data.choices?.[0]?.message?.content||reply).slice(0,3000);}}catch{}
+   }
+   await pool.query("INSERT INTO admin_assistant_messages(body,role) VALUES($1,'admin'),($2,'assistant')",[question,reply]);return res.json({ok:true,reply});
+  }
+  if(q.action==='admin_push'){
+   if(body?.action==='email-latest-updates')return await sendUpdateDigest({headers:req.headers,body},res);
+   if(body?.action==='send-update-push'){const result=await require('../lib/admin-push').notifyUpdate(pool,require('../lib/deployment-updates.json'));return res.status(result.failed?502:200).json(result);}
+   if(!['push-key','push-on','push-off','push-status','push-test'].includes(body?.action))return res.status(400).json({error:'Invalid notification action'});
+   return await require('../lib/admin-push').handle(pool,{body},res);
+  }
+  if(q.action==='send_invoice'){
+   try{return res.json(await require('../lib/whatsapp-invoice').send(pool,body));}
+   catch(e){if(e.status)return res.status(e.status).json({error:e.message});throw e;}
+  }
+  if(q.action==='reminder_check'){
+   await require('../lib/whatsapp-reminder-queue').send('rushglow-order-followup',require('../lib/whatsapp-reminder').seal({probe:true}),{delaySeconds:3,retentionSeconds:300});
+   return res.json({ok:true});
+  }
+  if(q.action==='reminder_setting'){
+   if(typeof body.enabled!=='boolean')return res.status(400).json({error:'Invalid reminder setting'});
+   await pool.query('UPDATE wa_settings SET reminder_enabled=$1 WHERE id=1',[body.enabled]);
+   if(!body.enabled)await pool.query('UPDATE wa_reminders SET consumed=TRUE WHERE NOT consumed');
+   return res.json({ok:true,enabled:body.enabled});
+  }
+  if(q.action==='enable'){
+   if(typeof body.enabled!=='boolean')return res.status(400).end();
+   if(body.enabled&&['WA_VERIFY_TOKEN','WA_APP_SECRET','WA_ACCESS_TOKEN','WA_PHONE_NUMBER_ID'].some(k=>!process.env[k]))return res.status(409).json({error:'Complete API settings before enabling replies'});
+   await pool.query('UPDATE wa_settings SET enabled=$1 WHERE id=1',[body.enabled]);return res.json({ok:true});
+  }
+  if(q.action==='connection'){
+   if(!process.env.WA_ACCESS_TOKEN||!process.env.WA_PHONE_NUMBER_ID)return res.status(409).json({error:'API credentials missing'});
+   const data=await service.graph(process.env.WA_PHONE_NUMBER_ID+'?fields=display_phone_number,verified_name');return res.json({ok:true,display_phone_number:data.display_phone_number,verified_name:data.verified_name});
+  }
+  if(q.action==='complete_order'){
+   try{return res.json(await require('../lib/whatsapp-complete').markComplete(pool,body.id));}
+   catch(error){if(error.status)return res.status(error.status).json({error:error.message});throw error;}
+  }
+  if(q.action==='pack_order'){
+   try{return res.json(await require('../lib/whatsapp-order-updates').markPacked(pool,body.id));}
+   catch(error){if(error.status)return res.status(error.status).json({error:error.message});throw error;}
+  }
+  const phone=String(body.phone||'');if(!/^\d{8,15}$/.test(phone))return res.status(400).json({error:'Invalid customer phone'});
+  if(q.action==='representative_seen'){
+   if(typeof body.requested_at!=='string'||!Number.isFinite(Date.parse(body.requested_at)))return res.status(400).json({error:'Invalid request timestamp'});
+   const seen=await pool.query('UPDATE wa_chats SET representative_requested_at=NULL WHERE phone=$1 AND date_trunc(\'milliseconds\',representative_requested_at)=$2::timestamptz RETURNING phone',[phone,body.requested_at]);
+   return res.json({ok:true,cleared:seen.rows.length>0});
+  }
+  if(q.action==='pause'){
+   await pool.query('UPDATE wa_chats SET paused=$2,representative_requested_at=CASE WHEN $2 THEN representative_requested_at ELSE NULL END,updated_at=NOW() WHERE phone=$1',[phone,!!body.paused]);return res.json({ok:true});
+  }
+  if(q.action==='reply'){
+   if(!process.env.WA_ACCESS_TOKEN||!process.env.WA_PHONE_NUMBER_ID)return res.status(409).json({error:'WhatsApp API not connected'});
+   const reply=String(body.text||'').trim();if(!reply||reply.length>4000)return res.status(400).json({error:'Enter a message of 1–4000 characters'});
+   const db=await pool.connect();let replyId;try{await db.query('BEGIN');await db.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))',['rushglow-wa:'+phone]);const chat=(await db.query('SELECT last_inbound FROM wa_chats WHERE phone=$1',[phone])).rows[0];if(!chat||Date.now()-new Date(chat.last_inbound).getTime()>=23.9*3600000){await db.query('ROLLBACK');return res.status(409).json({error:'Customer service window closed. Customer must message again, or an approved template is required.'});}await db.query('UPDATE wa_chats SET paused=TRUE,updated_at=NOW() WHERE phone=$1',[phone]);replyId=await service.enqueue(db,phone,bot.text(reply),'human');await db.query('COMMIT');}catch(e){await db.query('ROLLBACK');throw e;}finally{db.release();}
+   await service.flush(pool,phone);
+   await pool.query("UPDATE wa_chats SET representative_requested_at=NULL WHERE phone=$1 AND EXISTS(SELECT 1 FROM wa_messages WHERE id=$2 AND status IN('sent','delivered','read'))",[phone,replyId]);
+   return res.json({ok:true});
+  }
+  return res.status(400).json({error:'Unknown action'});
+ }catch(e){console.error('WhatsApp service error',e.code||e.name);return res.status(503).json({error:'WhatsApp service temporarily unavailable',...(e.code?{code:e.code}:{})});}
+ finally{if(pool)await pool.end().catch(()=>{});}
+};
+module.exports.config={api:{bodyParser:false}};
+
+ THEN price::numeric ELSE 0 END) FILTER(WHERE status='Delivery Complete'),0) AS completed_value FROM orders WHERE (created_at AT TIME ZONE 'Asia/Karachi')::date=(NOW() AT TIME ZONE 'Asia/Karachi')::date")).rows[0];
    const contacts=(await pool.query("SELECT count(DISTINCT phone)::int AS contacts FROM wa_messages WHERE direction='inbound' AND created_at>=date_trunc('day',NOW() AT TIME ZONE 'Asia/Karachi') AT TIME ZONE 'Asia/Karachi'")).rows[0];
    const stock=(await pool.query('SELECT name,stock FROM products WHERE stock<=5 ORDER BY stock LIMIT 30')).rows;
    const errors=(await pool.query("SELECT count(*)::int AS errors FROM wa_messages WHERE error IS NOT NULL AND created_at>NOW()-interval '24 hours'")).rows[0];
