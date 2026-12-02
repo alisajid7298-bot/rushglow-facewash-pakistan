@@ -59,7 +59,10 @@ module.exports=async(req,res)=>{
    const updates=latestUpdates();
    await pool.query('CREATE TABLE IF NOT EXISTS admin_system_updates(version text PRIMARY KEY,summary text NOT NULL,created_at timestamptz NOT NULL)');
    for(const item of updates.recent_updates||[]){if(!item.summary||!Number.isFinite(Date.parse(item.date)))continue;const version=crypto.createHash('sha256').update(item.summary).digest('hex');await pool.query('INSERT INTO admin_system_updates VALUES($1,$2,$3) ON CONFLICT DO NOTHING',[version,item.summary,item.date]);}
-   return res.json((await pool.query('SELECT version AS id,summary,created_at FROM admin_system_updates ORDER BY created_at DESC LIMIT 200')).rows.reverse());
+   await pool.query('CREATE TABLE IF NOT EXISTS admin_order_completions(order_id text PRIMARY KEY,source text NOT NULL,created_at timestamptz NOT NULL DEFAULT NOW())');
+   await pool.query('CREATE TABLE IF NOT EXISTS admin_assistant_messages(id bigserial PRIMARY KEY,body text NOT NULL,role text NOT NULL,created_at timestamptz DEFAULT NOW())');
+   const rows=(await pool.query("SELECT * FROM (SELECT version AS id,summary,created_at,'system' AS role FROM admin_system_updates UNION ALL SELECT 'order-'||order_id,'آرڈر #'||order_id||' مکمل ہو گیا۔ ذریعہ: '||CASE WHEN source='owner' THEN 'مالک واٹس ایپ' ELSE 'کنٹرول پینل' END,created_at,'system' FROM admin_order_completions UNION ALL SELECT 'chat-'||id,body,created_at,role FROM admin_assistant_messages) t ORDER BY created_at DESC LIMIT 200")).rows.reverse();
+   return res.json(rows);
   }
   await service.schema(pool);
   if(webhook){
@@ -102,6 +105,21 @@ module.exports=async(req,res)=>{
   const limit=q.action==='send_invoice'?3400000:10000;
   const chunks=[];let size=0;for await(const chunk of req){size+=chunk.length;if(size>limit)return res.status(413).json({error:'Request too large'});chunks.push(Buffer.from(chunk));}
   try{body=JSON.parse(Buffer.concat(chunks).toString('utf8'));}catch{return res.status(400).end();}
+  if(q.action==='system_chat'){
+   const question=String(body?.text||'').trim().slice(0,1500);if(!question)return res.status(400).json({error:'Enter a question'});
+   await pool.query('CREATE TABLE IF NOT EXISTS admin_assistant_messages(id bigserial PRIMARY KEY,body text NOT NULL,role text NOT NULL,created_at timestamptz DEFAULT NOW())');
+   const report=(await pool.query("SELECT count(*)::int AS orders, count(*) FILTER(WHERE status='Delivery Complete')::int AS completed, COALESCE(sum(price) FILTER(WHERE status='Delivery Complete'),0) AS completed_value FROM orders WHERE (created_at AT TIME ZONE 'Asia/Karachi')::date=(NOW() AT TIME ZONE 'Asia/Karachi')::date")).rows[0];
+   const contacts=(await pool.query("SELECT count(DISTINCT phone)::int AS contacts FROM wa_messages WHERE direction='inbound' AND created_at>=date_trunc('day',NOW() AT TIME ZONE 'Asia/Karachi') AT TIME ZONE 'Asia/Karachi'")).rows[0];
+   const stock=(await pool.query('SELECT name,stock FROM products WHERE stock<=5 ORDER BY stock LIMIT 30')).rows;
+   const errors=(await pool.query("SELECT count(*)::int AS errors FROM wa_messages WHERE error IS NOT NULL AND created_at>NOW()-interval '24 hours'")).rows[0];
+   const facts={report,contacts,stock,errors};
+   let reply='آج کے آرڈرز: '+report.orders+'، مکمل: '+report.completed+'، مکمل آرڈرز کی مالیت: Rs '+report.completed_value+'، رابطے: '+contacts.contacts+'، گزشتہ 24 گھنٹوں کی پیغام خرابیوں کی تعداد: '+errors.errors+'۔ کم اسٹاک: '+(stock.map(x=>x.name+': '+x.stock).join('، ')||'کوئی نہیں');
+   if(/^(?:update request|update|اپ ڈیٹ درخواست)\s*[:：]/i.test(question)){reply='آپ کی اپ ڈیٹ درخواست اس چیٹ میں محفوظ کر دی گئی ہے۔ ابھی کوئی کوڈ تبدیل نہیں کیا گیا۔';}
+   else if(!/^(?:report|daily report|stock|errors|رپورٹ|اسٹاک)$/i.test(question)&&process.env.GROQ_API_KEY&&!/\d(?:[\s-]*\d){5,}|password|otp|secret|api.key/i.test(question)){
+    try{const response=await fetch('https://api.groq.com/openai/v1/chat/completions',{method:'POST',redirect:'error',signal:AbortSignal.timeout(8000),headers:{Authorization:'Bearer '+process.env.GROQ_API_KEY,'Content-Type':'application/json'},body:JSON.stringify({model:'openai/gpt-oss-20b',messages:[{role:'system',content:'You are a read-only RushGlow admin assistant. Reply in user language. Use only these aggregate facts for business reports: '+JSON.stringify(facts)+'. Give marketing and sales ideas, not live trend claims. Never claim to execute changes, send messages, approve or modify orders. No tools or credentials. Explain update requests can be recorded using Update request: followed by text.'},{role:'user',content:question}],max_completion_tokens:600,reasoning_effort:'low'})});if(response.ok){const data=await response.json();reply=String(data.choices?.[0]?.message?.content||reply).slice(0,3000);}}catch{}
+   }
+   await pool.query("INSERT INTO admin_assistant_messages(body,role) VALUES($1,'admin'),($2,'assistant')",[question,reply]);return res.json({ok:true,reply});
+  }
   if(q.action==='admin_push'){
    if(body?.action==='email-latest-updates')return await sendUpdateDigest({headers:req.headers,body},res);
    if(body?.action==='send-update-push'){const result=await require('../lib/admin-push').notifyUpdate(pool,require('../lib/deployment-updates.json'));return res.status(result.failed?502:200).json(result);}
