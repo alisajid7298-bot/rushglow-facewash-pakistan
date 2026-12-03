@@ -1,0 +1,2 @@
+plugins { id 'com.android.application' }
+android { namespace 'org.rushglow.owner'; compileSdk 35; defaultConfig { applicationId 'org.rushglow.owner'; minSdk 26; targetSdk 35; versionCode 1; versionName '1.0' } }
