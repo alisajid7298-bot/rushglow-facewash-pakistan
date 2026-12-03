@@ -1,0 +1,8 @@
+package org.rushglow.owner;
+import android.app.*; import android.os.*; import android.webkit.*; import android.widget.*; import android.text.InputType; import android.net.Uri; import android.content.Intent;
+public class MainActivity extends Activity {
+ WebView web;
+ public void onCreate(Bundle b){super.onCreate(b); getWindow().setFlags(8192,8192); LinearLayout l=new LinearLayout(this); l.setOrientation(1); l.setPadding(32,64,32,32); TextView t=new TextView(this);t.setText("RushGlow AI — Owner PIN");t.setTextSize(24);l.addView(t);EditText p=new EditText(this);p.setInputType(InputType.TYPE_CLASS_NUMBER|InputType.TYPE_NUMBER_VARIATION_PASSWORD);l.addView(p);Button btn=new Button(this);btn.setText("Unlock");l.addView(btn);setContentView(l);btn.setOnClickListener(v->{if("5050".equals(p.getText().toString()))open();else p.setError("Incorrect PIN");});}
+ void open(){web=new WebView(this);web.getSettings().setJavaScriptEnabled(true);web.getSettings().setDomStorageEnabled(true);web.getSettings().setAllowFileAccess(false);web.getSettings().setAllowContentAccess(false);web.setWebViewClient(new WebViewClient(){public boolean shouldOverrideUrlLoading(WebView v,WebResourceRequest r){Uri u=r.getUrl();return !("https".equals(u.getScheme())&&("rushglow.org".equals(u.getHost())||"www.rushglow.org".equals(u.getHost())));}});web.setWebChromeClient(new WebChromeClient());setContentView(web);web.loadUrl("https://rushglow.org/whatsapp-inbox.html");}
+ @Override public void onBackPressed(){if(web!=null&&web.canGoBack())web.goBack();else super.onBackPressed();}
+}
