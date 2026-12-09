@@ -135,6 +135,10 @@ function renderConversation(rows,log){
   const id=String(m.id);let el=existing.get(id);
   if(!el){el=document.createElement('div');el.dataset.messageId=id;const body=document.createElement('span');body.className='message-body';const media=document.createElement('div');media.className='message-media';const meta=document.createElement('small');meta.className='message-meta';el.append(body,media,meta);}
   el.className='message'+(m.direction!=='inbound'?' out':'');el.querySelector('.message-body').textContent=m.body;
+  let unavailable=el.querySelector('.unavailable-help');
+  if(m.direction==='inbound'&&(['unsupported','unknown'].includes(m.message_type)||String(m.body).startsWith('Message content unavailable from Meta.'))){
+   if(!unavailable){unavailable=document.createElement('div');unavailable.className='unavailable-help';unavailable.style.cssText='margin:8px 0;font-size:13px';const note=document.createElement('p');note.textContent='Original message was not supplied by Meta. Check owner WhatsApp or ask customer to resend as normal text.';const b=document.createElement('button');b.type='button';b.textContent='Copy resend request';b.onclick=async()=>{try{await navigator.clipboard.writeText('معذرت، آپ کا پچھلا پیغام ہمیں مکمل موصول نہیں ہوا۔ براہِ کرم اپنا پیغام دوبارہ عام ٹیکسٹ میں بھیج دیں۔ شکریہ۔');b.textContent='Copied';}catch(e){b.textContent='Copy unavailable';}};unavailable.append(note,b);el.insertBefore(unavailable,el.querySelector('.message-media'));}
+  }else if(unavailable)unavailable.remove();
   let quote=el.querySelector('blockquote');
   if(m.message_type==='reaction'){if(!quote){quote=document.createElement('blockquote');el.insertBefore(quote,el.querySelector('.message-media'));}quote.textContent=m.reaction_to_body||'Original message is not available in this inbox.';}else if(quote)quote.remove();
   const media=el.querySelector('.message-media'),mediaKey=(m.message_type||'')+':'+(m.media_id||'');
